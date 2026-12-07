@@ -2,12 +2,12 @@ import React, { useState } from "react";
 
 interface AuthModalProps {
   onClose: () => void;
-  onLogin: (email: string, password: string) => string | null;
+  onLogin: (email: string, password: string) => Promise<string | null>;
   onRegister: (
     nickname: string,
     email: string,
     password: string,
-  ) => string | null;
+  ) => Promise<string | null>;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -17,12 +17,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const [isRegister, setIsRegister] = useState(false);
   const [nickname, setNickname] = useState("");
-  const [email, setEmail] = useState("panzer@wt.pl");
-  const [password, setPassword] = useState("haslo123");
+  const [email, setEmail] = useState("pilot123@wt.pl");
+  const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -35,22 +36,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    if (isRegister) {
-      if (nickname.trim().length < 3) {
-        setError("Pseudonim w grze musi mieć minimum 3 znaki.");
-        return;
+    setIsSubmitting(true);
+    try {
+      if (isRegister) {
+        if (nickname.trim().length < 3) {
+          setError("Pseudonim w grze musi mieć minimum 3 znaki.");
+          return;
+        }
+        if (password !== confirmPassword) {
+          setError("Podane hasła nie są identyczne.");
+          return;
+        }
+        const regError = await onRegister(
+          nickname.trim(),
+          email.trim(),
+          password,
+        );
+        if (regError) setError(regError);
+        else onClose();
+      } else {
+        const loginError = await onLogin(email.trim(), password);
+        if (loginError) setError(loginError);
+        else onClose();
       }
-      if (password !== confirmPassword) {
-        setError("Podane hasła nie są identyczne.");
-        return;
-      }
-      const regError = onRegister(nickname.trim(), email.trim(), password);
-      if (regError) setError(regError);
-      else onClose();
-    } else {
-      const loginError = onLogin(email.trim(), password);
-      if (loginError) setError(loginError);
-      else onClose();
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -153,9 +163,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           <button
             type="submit"
-            className="w-full bg-[#68861c] hover:bg-[#769820] text-white font-medium text-sm py-2.5 rounded-full transition cursor-pointer"
+            disabled={isSubmitting}
+            className="w-full bg-[#68861c] hover:bg-[#769820] disabled:opacity-50 text-white font-medium text-sm py-2.5 rounded-full transition cursor-pointer"
           >
-            {isRegister ? "Utwórz konto" : "Zaloguj się"}
+            {isSubmitting
+              ? "Przetwarzanie..."
+              : isRegister
+                ? "Utwórz konto"
+                : "Zaloguj się"}
           </button>
         </form>
       </div>

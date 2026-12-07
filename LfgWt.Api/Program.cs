@@ -3,12 +3,16 @@ using LfgWt.Api.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using LfgWt.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Rejestracja kontekstu bazy danych PostgreSQL
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+//Rejestracja serwisu integracji aplikacji z discord API
+builder.Services.AddHttpClient<DiscordService>();
 
 // Konfiguracja uwierzytelniania za pomocą tokenów JWT
 var jwtKey = builder.Configuration["Jwt:Key"]!;
@@ -28,7 +32,30 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+
+// Konfiguracja Swaggera z obsługą nagłówka Authorization: Bearer <token>
+builder.Services.AddSwaggerGen(options => {
+    options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.OpenApiSecurityScheme {
+        Name = "Authorization",
+        Type = Microsoft.OpenApi.SecuritySchemeType.Http,
+        Scheme = "Bearer",
+        BearerFormat = "JWT",
+        In = Microsoft.OpenApi.ParameterLocation.Header,
+        Description = "Wklej swój token JWT uzyskany z /api/auth/login lub /api/auth/register"
+    });
+    options.AddSecurityRequirement(document => new Microsoft.OpenApi.OpenApiSecurityRequirement {
+        [new Microsoft.OpenApi.OpenApiSecuritySchemeReference("Bearer", document)] = []
+    });
+});
+
+// Konfiguracja CORS dla aplikacji frontendowej React (Vite)
+builder.Services.AddCors(options => {
+    options.AddPolicy("FrontendPolicy", policy => {
+        policy.WithOrigins("http://localhost:5173")
+              .AllowAnyHeader()
+              .AllowAnyMethod();
+    });
+});
 
 var app = builder.Build();
 
@@ -39,7 +66,11 @@ if (app.Environment.IsDevelopment()) {
 
 app.UseHttpsRedirection();
 
-// Kolejność ma znaczenie: najpierw identyfikacja (Authentication), potem uprawnienia (Authorization)
+app.UseCors("FrontendPolicy");
+
+app.UseAuthentication();
+app.UseAuthorization();
+// identyfikacja i uprawnienia 
 app.UseAuthentication();
 app.UseAuthorization();
 

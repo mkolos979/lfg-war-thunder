@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Announcement,
   GameMode,
@@ -6,7 +6,7 @@ import {
   PendingSessionReview,
   UserProfile,
 } from "./types/lfg";
-import { INITIAL_ANNOUNCEMENTS, INITIAL_USERS } from "./data/mockData";
+import { api, getAuthToken, setAuthToken } from "./Services/api";
 import { ActiveTab, Navbar } from "./components/Navbar";
 import { BoardPage } from "./pages/BoardPage";
 import { MyAnnouncementsPage } from "./pages/MyAnnouncementsPage";
@@ -18,31 +18,17 @@ import { PlayerProfileModal } from "./components/modals/PlayerProfileModal";
 import { SessionReviewModal } from "./components/modals/SessionReviewModal";
 import { ActiveAnnouncementLimitModal } from "./components/modals/ActiveAnnouncementLimitModal";
 
-const STORAGE_KEYS = {
-  USERS: "lfg_wt_users_v2",
-  ANNOUNCEMENTS: "lfg_wt_announcements_v2",
-  CURRENT_USER: "lfg_wt_current_user_v2",
-  PENDING_REVIEWS: "lfg_wt_pending_reviews_v2",
-};
+const PENDING_REVIEWS_KEY = "lfg_wt_pending_reviews_api";
 
 export function App() {
-  const [users, setUsers] = useState<UserProfile[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.USERS);
-    return saved ? JSON.parse(saved) : INITIAL_USERS;
-  });
-
-  const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
-    return localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-  });
-
-  const [announcements, setAnnouncements] = useState<Announcement[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ANNOUNCEMENTS);
-    return saved ? JSON.parse(saved) : INITIAL_ANNOUNCEMENTS;
-  });
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [knownUsers, setKnownUsers] = useState<Record<string, UserProfile>>({});
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const [pendingReviews, setPendingReviews] = useState<PendingSessionReview[]>(
     () => {
-      const saved = localStorage.getItem(STORAGE_KEYS.PENDING_REVIEWS);
+      const saved = localStorage.getItem(PENDING_REVIEWS_KEY);
       return saved ? JSON.parse(saved) : [];
     },
   );
@@ -59,84 +45,118 @@ export function App() {
     useState<PendingSessionReview | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-  }, [users]);
-
-  useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEYS.ANNOUNCEMENTS,
-      JSON.stringify(announcements),
-    );
-  }, [announcements]);
-
-  useEffect(() => {
-    if (currentUserId) {
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, currentUserId);
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-    }
-  }, [currentUserId]);
-
-  useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEYS.PENDING_REVIEWS,
-      JSON.stringify(pendingReviews),
-    );
-  }, [pendingReviews]);
-
-  const currentUser = users.find((u) => u.id === currentUserId) || null;
-  const userExistingAnnouncement = currentUser
-    ? announcements.find((a) => a.authorId === currentUser.id) || null
-    : null;
-  const userPendingReviews = currentUser
-    ? pendingReviews.filter((r) => r.reviewerId === currentUser.id)
-    : [];
-
-  // Automatyczne otwarcie ankiety, jeśli zalogowany użytkownik ma oczekującą ocenę po sesji
-  useEffect(() => {
-    if (currentUser && userPendingReviews.length > 0 && !activeReviewModal) {
-      setActiveReviewModal(userPendingReviews[0]);
-    }
-  }, [currentUserId, pendingReviews.length]);
-
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  useEffect(() => {
+    localStorage.setItem(PENDING_REVIEWS_KEY, JSON.stringify(pendingReviews));
+  }, [pendingReviews]);
+
+  // Завантаження списку оголошень із бекенду
+  const loadAnnouncements = useCallback(async () => {
+    try {
+      const items = await api.getAnnouncements();
+      setAnnouncements(items.map((x) => x.announcement));
+
+      setKnownUsers((prev) => {
+        const next = { ...prev };
+        items.forEach(({ extractedUsers }) => {
+          extractedUsers.forEach((u) => {
+            next[u.id] = { ...(next[u.id] || {}), ...u };
+          });
+        });
+        return next;
+      });
+    } catch (err) {
+      console.error("Błąd pobierania ogłoszeń:", err);
+    }
+  }, []);
+
+  useEffect(() => {
+    const init = async () => {
+      setIsLoading(true);
+      await loadAnnouncements();
+
+      if (getAuthToken()) {
+        try {
+          const profile = await api.getMyProfile();
+          setCurrentUser(profile);
+          setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
+        } catch {
+          setAuthToken(null);
+          setCurrentUser(null);
+        }
+      }
+      setIsLoading(false);
+    };
+
+    init();
+  }, [loadAnnouncements]);
+
+  // Automatyczne odświeżanie ogłoszeń co 5 sekund (aktualizacja składu i linku Discord na żywo)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadAnnouncements();
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, [loadAnnouncements]);
+
+  const userExistingAnnouncement = currentUser
+    ? announcements.find((a) => a.authorId === currentUser.id) || null
+    : null;
+
+  const userPendingReviews = currentUser
+    ? pendingReviews.filter((r) => r.reviewerId === currentUser.id)
+    : [];
+
+  useEffect(() => {
+    if (currentUser && userPendingReviews.length > 0 && !activeReviewModal) {
+      setActiveReviewModal(userPendingReviews[0]);
+    }
+  }, [currentUser, pendingReviews.length, activeReviewModal]);
+
   const selectedAnnouncement =
     announcements.find((a) => a.id === selectedAnnouncementId) || null;
-  const viewedPlayer = users.find((u) => u.id === viewedPlayerId) || null;
+  const viewedPlayer = viewedPlayerId
+    ? knownUsers[viewedPlayerId] || null
+    : null;
 
-  const handleLogin = (email: string): string | null => {
-    const found = users.find(
-      (u) => u.email.toLowerCase() === email.toLowerCase(),
-    );
-    if (!found) return "Nie znaleziono konta o podanym adresie e-mail.";
-    setCurrentUserId(found.id);
-    showToast(`Zalogowano jako ${found.nickname}`);
-    return null;
+  const handleLogin = async (
+    email: string,
+    password: string,
+  ): Promise<string | null> => {
+    try {
+      await api.login(email, password);
+      const profile = await api.getMyProfile();
+      setCurrentUser(profile);
+      setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
+      await loadAnnouncements();
+      showToast(`Zalogowano jako ${profile.nickname}`);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Błąd logowania.";
+    }
   };
 
-  const handleRegister = (nickname: string, email: string): string | null => {
-    if (users.some((u) => u.email.toLowerCase() === email.toLowerCase())) {
-      return "Podany adres e-mail jest już zajęty.";
+  const handleRegister = async (
+    nickname: string,
+    email: string,
+    password: string,
+  ): Promise<string | null> => {
+    try {
+      await api.register(nickname, email, password);
+      const profile = await api.getMyProfile();
+      setCurrentUser(profile);
+      setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
+      await loadAnnouncements();
+      showToast(`Utworzono konto i zalogowano jako ${profile.nickname}`);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Błąd rejestracji.";
     }
-    const newUser: UserProfile = {
-      id: `u_${Date.now()}`,
-      email,
-      nickname,
-      discordTag: "",
-      languages: ["Polski"],
-      hasMicrophone: true,
-      karma: 5.0,
-      votesCount: 1,
-    };
-    setUsers((prev) => [...prev, newUser]);
-    setCurrentUserId(newUser.id);
-    showToast(`Utworzono konto i zalogowano jako ${nickname}`);
-    return null;
   };
 
   const handleAttemptOpenCreateModal = () => {
@@ -151,7 +171,7 @@ export function App() {
     setIsCreateOpen(true);
   };
 
-  const handleCreateAnnouncement = (data: {
+  const handleCreateAnnouncement = async (data: {
     title: string;
     mode: GameMode;
     nation: Nation;
@@ -162,176 +182,185 @@ export function App() {
     description: string;
   }) => {
     if (!currentUser) return;
-
-    const created: Announcement = {
-      id: `a_${Date.now()}`,
-      authorId: currentUser.id,
-      authorNickname: currentUser.nickname,
-      authorKarma: currentUser.karma,
-      authorDiscord: currentUser.discordTag,
-      ...data,
-      participants: [currentUser.nickname],
-      createdAt: "Przed chwilą",
-    };
-    setAnnouncements((prev) => [created, ...prev]);
-    showToast("Opublikowano nowe ogłoszenie LFG!");
+    try {
+      const { announcement, extractedUsers } =
+        await api.createAnnouncement(data);
+      setAnnouncements((prev) => [announcement, ...prev]);
+      setKnownUsers((prev) => {
+        const next = { ...prev };
+        extractedUsers.forEach((u) => {
+          next[u.id] = { ...(next[u.id] || {}), ...u };
+        });
+        return next;
+      });
+      showToast("Opublikowano nowe ogłoszenie LFG!");
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Nie udało się utworzyć ogłoszenia.",
+      );
+    }
   };
 
-  const handleJoinSquad = (announcement: Announcement) => {
+  const handleJoinSquad = async (announcement: Announcement) => {
     if (!currentUser) {
       setIsAuthOpen(true);
       return;
     }
-    setAnnouncements((prev) =>
-      prev.map((item) => {
-        if (item.id !== announcement.id) return item;
-        if (item.participants.includes(currentUser.nickname)) return item;
-        if (item.participants.length >= item.maxPlayers) return item;
-        return {
-          ...item,
-          participants: [...item.participants, currentUser.nickname],
-        };
-      }),
-    );
-    showToast(`Dołączono do składu: ${announcement.title}`);
-  };
-
-  const handleLeaveSquad = (announcementId: string) => {
-    if (!currentUser) return;
-    setAnnouncements((prev) =>
-      prev.map((item) =>
-        item.id === announcementId
-          ? {
-              ...item,
-              participants: item.participants.filter(
-                (nick) => nick !== currentUser.nickname,
-              ),
-            }
-          : item,
-      ),
-    );
-    showToast("Opuszczono skład.");
-  };
-
-  const handleStartDiscordSession = (announcementId: string) => {
-    const roomCode = Math.random().toString(36).substring(2, 8);
-    const inviteUrl = `https://discord.gg/wt-lfg-${roomCode}`;
-    setAnnouncements((prev) =>
-      prev.map((item) =>
-        item.id === announcementId
-          ? { ...item, sessionInviteUrl: inviteUrl }
-          : item,
-      ),
-    );
-    showToast("Utworzono pokój głosowy na serwerze Discord!");
-  };
-
-  const handleEndDiscordSession = (announcementId: string) => {
-    const targetAnn = announcements.find((a) => a.id === announcementId);
-    if (!targetAnn) return;
-
-    const participantUsers = targetAnn.participants
-      .map((nick) => users.find((u) => u.nickname === nick))
-      .filter((u): u is UserProfile => Boolean(u));
-
-    // Zamykamy ogłoszenie po zakończeniu sesji
-    setAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
-    setSelectedAnnouncementId(null);
-
-    if (participantUsers.length <= 1) {
-      showToast(
-        "Sesja została zakończona (brak innych graczy w składzie do oceny).",
+    try {
+      const { announcement: updated, extractedUsers } =
+        await api.joinAnnouncement(announcement.id);
+      setAnnouncements((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
       );
-      return;
+      setKnownUsers((prev) => {
+        const next = { ...prev };
+        extractedUsers.forEach((u) => {
+          next[u.id] = { ...(next[u.id] || {}), ...u };
+        });
+        return next;
+      });
+      showToast(`Dołączono do składu: ${updated.title}`);
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Nie udało się dołączyć do składu.",
+      );
     }
+  };
 
-    // Generujemy ankiety oceny dla każdego uczestnika tej sesji
-    const generatedReviews: PendingSessionReview[] = participantUsers.map(
-      (reviewer) => ({
-        id: `rev_${Date.now()}_${reviewer.id}`,
+  const handleLeaveSquad = async (announcementId: string) => {
+    if (!currentUser) return;
+    try {
+      await api.leaveAnnouncement(announcementId);
+      setSelectedAnnouncementId(null);
+      await loadAnnouncements();
+      showToast("Opuszczono skład.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Błąd podczas opuszczania składu.",
+      );
+    }
+  };
+
+  const handleStartDiscordSession = async (announcementId: string) => {
+    try {
+      const { announcement: updated } =
+        await api.startDiscordSession(announcementId);
+      setAnnouncements((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      showToast("Utworzono pokój głosowy na serwerze Discord!");
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Nie udało się uruchomić sesji Discord.",
+      );
+    }
+  };
+
+  const handleEndDiscordSession = async (announcementId: string) => {
+    const targetAnn = announcements.find((a) => a.id === announcementId);
+    if (!targetAnn || !currentUser) return;
+
+    try {
+      await api.finishDiscordSession(announcementId);
+
+      const allUsersList = Object.values(knownUsers);
+      const participantUsers = targetAnn.participants
+        .map((nick) => allUsersList.find((u) => u.nickname === nick))
+        .filter((u): u is UserProfile => Boolean(u));
+
+      setAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
+      setSelectedAnnouncementId(null);
+
+      const otherTargets = participantUsers.filter(
+        (u) => u.id !== currentUser.id,
+      );
+
+      if (otherTargets.length === 0) {
+        showToast(
+          "Sesja została zakończona (brak innych graczy w składzie do oceny).",
+        );
+        return;
+      }
+
+      const myReview: PendingSessionReview = {
+        id: `rev_${Date.now()}_${currentUser.id}`,
         announcementId: targetAnn.id,
         announcementTitle: targetAnn.title,
-        reviewerId: reviewer.id,
-        targetUserIds: participantUsers
-          .filter((other) => other.id !== reviewer.id)
-          .map((other) => other.id),
+        reviewerId: currentUser.id,
+        targetUserIds: otherTargets.map((u) => u.id),
         createdAt: new Date().toISOString(),
-      }),
-    );
+      };
 
-    setPendingReviews((prev) => [...prev, ...generatedReviews]);
-
-    const myReview = generatedReviews.find(
-      (r) => r.reviewerId === currentUser?.id,
-    );
-    if (myReview) {
+      setPendingReviews((prev) => [...prev, myReview]);
       setActiveReviewModal(myReview);
+      showToast("Sesja zakończona! Wypełnij krótką ankietę oceny graczy.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Błąd podczas kończenia sesji.",
+      );
     }
-    showToast("Sesja zakończona! Wypełnij krótką ankietę oceny graczy.");
   };
 
-  const handleSubmitSessionReview = (
+  const handleSubmitSessionReview = async (
     reviewId: string,
     ratings: Record<string, number>,
   ) => {
-    setUsers((prev) =>
-      prev.map((u) => {
-        const sessionRating = ratings[u.id];
-        if (sessionRating === undefined) return u;
-        const nextCount = u.votesCount + 1;
-        const weightedKarma =
-          (u.karma * u.votesCount + sessionRating) / nextCount;
-        const clampedKarma = Math.max(
-          1.0,
-          Math.min(5.0, Number(weightedKarma.toFixed(1))),
-        );
-        return { ...u, karma: clampedKarma, votesCount: nextCount };
-      }),
-    );
+    const review = pendingReviews.find((r) => r.id === reviewId);
+    if (!review) return;
 
-    setPendingReviews((prev) => prev.filter((r) => r.id !== reviewId));
-    setActiveReviewModal(null);
-    showToast("Dziękujemy! Oceny Karmy zostały zaktualizowane.");
+    try {
+      await api.submitReviews(review.announcementId, ratings);
+      await loadAnnouncements();
+      setPendingReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      setActiveReviewModal(null);
+      showToast("Dziękujemy! Oceny Karmy zostały zapisane w bazie.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Nie udało się zapisać ocen.",
+      );
+    }
   };
 
-  const handleDeleteAnnouncement = (id: string) => {
-    setAnnouncements((prev) => prev.filter((item) => item.id !== id));
-    showToast("Ogłoszenie zostało usunięte.");
+  const handleDeleteAnnouncement = async (id: string) => {
+    try {
+      await api.leaveAnnouncement(id);
+      setAnnouncements((prev) => prev.filter((item) => item.id !== id));
+      showToast("Ogłoszenie zostało usunięte.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Nie udało się usunąć ogłoszenia.",
+      );
+    }
   };
 
-  const handleSaveProfile = (updated: UserProfile) => {
-    setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-    setAnnouncements((prev) =>
-      prev.map((ann) =>
-        ann.authorId === updated.id
-          ? {
-              ...ann,
-              authorNickname: updated.nickname,
-              authorDiscord: updated.discordTag,
-            }
-          : ann,
-      ),
-    );
-    showToast("Zapisano ustawienia profilu.");
+  const handleSaveProfile = async (updated: UserProfile) => {
+    try {
+      const saved = await api.updateMyProfile(updated);
+      setCurrentUser(saved);
+      setKnownUsers((prev) => ({ ...prev, [saved.id]: saved }));
+      await loadAnnouncements();
+      showToast("Zapisano ustawienia profilu.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Nie udało się zapisać profilu.",
+      );
+    }
   };
 
   const handleOpenProfileByNickname = (nickname: string) => {
-    const target = users.find((u) => u.nickname === nickname);
+    const target = Object.values(knownUsers).find(
+      (u) => u.nickname === nickname,
+    );
     if (target) {
       setSelectedAnnouncementId(null);
       setViewedPlayerId(target.id);
     }
-  };
-
-  const handleResetDemoData = () => {
-    Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
-    setUsers(INITIAL_USERS);
-    setAnnouncements(INITIAL_ANNOUNCEMENTS);
-    setCurrentUserId(null);
-    setPendingReviews([]);
-    setActiveReviewModal(null);
-    setActiveTab("board");
-    showToast("Przywrócono początkowe dane demonstracyjne.");
   };
 
   return (
@@ -343,14 +372,14 @@ export function App() {
         onOpenAuth={() => setIsAuthOpen(true)}
         onOpenCreateModal={handleAttemptOpenCreateModal}
         onLogout={() => {
-          setCurrentUserId(null);
+          setAuthToken(null);
+          setCurrentUser(null);
           setActiveReviewModal(null);
           setActiveTab("board");
           showToast("Wylogowano z systemu.");
         }}
       />
 
-      {/* Baner przypominający o oczekującej ankiecie po sesji */}
       {currentUser && userPendingReviews.length > 0 && !activeReviewModal && (
         <div className="bg-[#1e2b20] border-b border-[#44612b] px-4 py-2.5">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
@@ -368,28 +397,36 @@ export function App() {
       )}
 
       <main className="max-w-6xl w-full mx-auto px-4 py-8 flex-1">
-        {activeTab === "board" && (
-          <BoardPage
-            announcements={announcements}
-            currentUserNickname={currentUser?.nickname}
-            onJoin={handleJoinSquad}
-            onOpenDetails={(ann) => setSelectedAnnouncementId(ann.id)}
-            onOpenAuthorProfile={(id) => setViewedPlayerId(id)}
-          />
-        )}
+        {isLoading ? (
+          <div className="text-center text-zinc-400 text-sm py-20">
+            Ładowanie danych z serwera...
+          </div>
+        ) : (
+          <>
+            {activeTab === "board" && (
+              <BoardPage
+                announcements={announcements}
+                currentUserNickname={currentUser?.nickname}
+                onJoin={handleJoinSquad}
+                onOpenDetails={(ann) => setSelectedAnnouncementId(ann.id)}
+                onOpenAuthorProfile={(id) => setViewedPlayerId(id)}
+              />
+            )}
 
-        {activeTab === "my-announcements" && currentUser && (
-          <MyAnnouncementsPage
-            currentUser={currentUser}
-            announcements={announcements}
-            onDelete={handleDeleteAnnouncement}
-            onOpenDetails={(ann) => setSelectedAnnouncementId(ann.id)}
-            onOpenAuthorProfile={(id) => setViewedPlayerId(id)}
-          />
-        )}
+            {activeTab === "my-announcements" && currentUser && (
+              <MyAnnouncementsPage
+                currentUser={currentUser}
+                announcements={announcements}
+                onDelete={handleDeleteAnnouncement}
+                onOpenDetails={(ann) => setSelectedAnnouncementId(ann.id)}
+                onOpenAuthorProfile={(id) => setViewedPlayerId(id)}
+              />
+            )}
 
-        {activeTab === "profile" && currentUser && (
-          <ProfilePage user={currentUser} onSave={handleSaveProfile} />
+            {activeTab === "profile" && currentUser && (
+              <ProfilePage user={currentUser} onSave={handleSaveProfile} />
+            )}
+          </>
         )}
       </main>
 
@@ -399,10 +436,10 @@ export function App() {
             LFG WT — System doboru graczy War Thunder (Praca inżynierska)
           </span>
           <button
-            onClick={handleResetDemoData}
+            onClick={() => loadAnnouncements()}
             className="text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
           >
-            Resetuj dane demo
+            Odśwież tablicę
           </button>
         </div>
       </footer>
@@ -472,7 +509,7 @@ export function App() {
       {activeReviewModal && (
         <SessionReviewModal
           review={activeReviewModal}
-          targets={users.filter((u) =>
+          targets={Object.values(knownUsers).filter((u) =>
             activeReviewModal.targetUserIds.includes(u.id),
           )}
           onSubmit={handleSubmitSessionReview}
