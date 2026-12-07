@@ -1,0 +1,10 @@
+**/appsettings.Development.json
+**/appsettings.*.json
+!**/appsettings.json
+.env
+
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
