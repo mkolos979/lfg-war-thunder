@@ -10,6 +10,35 @@ interface AuthModalProps {
   ) => Promise<string | null>;
 }
 
+const PASSWORD_RULES = [
+  {
+    id: "length",
+    label: "Co najmniej 8 znaków",
+    test: (value: string) => value.length >= 8,
+  },
+  {
+    id: "upper",
+    label: "Co najmniej jedna wielka litera (A–Z)",
+    test: (value: string) => /[A-Z]/.test(value),
+  },
+  {
+    id: "lower",
+    label: "Co najmniej jedna mała litera (a–z)",
+    test: (value: string) => /[a-z]/.test(value),
+  },
+  {
+    id: "digit",
+    label: "Co najmniej jedna cyfra (0–9)",
+    test: (value: string) => /[0-9]/.test(value),
+  },
+  {
+    id: "special",
+    label: "Co najmniej jeden znak specjalny (!@#$%^&* itp.)",
+    test: (value: string) =>
+      /[!@#$%^&*()_\-+=[\]{};':"\\|,.<>/?~`]/.test(value),
+  },
+];
+
 export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onLogin,
@@ -23,6 +52,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const ruleResults = PASSWORD_RULES.map((rule) => ({
+    ...rule,
+    passed: rule.test(password),
+  }));
+  const passedCount = ruleResults.filter((r) => r.passed).length;
+  const remainingCount = ruleResults.length - passedCount;
+  const isPasswordStrong = remainingCount === 0;
+
+  const strengthBarColor =
+    passedCount <= 2
+      ? "bg-red-500"
+      : passedCount <= 4
+        ? "bg-amber-400"
+        : "bg-[#8eb528]";
+
+  const strengthLabel =
+    password.length === 0
+      ? "Wymagania hasła"
+      : passedCount <= 2
+        ? "Słabe hasło"
+        : passedCount <= 4
+          ? "Średnie hasło"
+          : "Silne hasło";
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -31,22 +84,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setError("Podaj poprawny adres e-mail.");
       return;
     }
-    if (password.length < 6) {
-      setError("Hasło musi składać się z co najmniej 6 znaków.");
+
+    if (isRegister) {
+      if (nickname.trim().length < 3) {
+        setError("Pseudonim w grze musi mieć minimum 3 znaki.");
+        return;
+      }
+      if (!isPasswordStrong) {
+        setError("Hasło nie spełnia wszystkich wymagań bezpieczeństwa.");
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError("Podane hasła nie są identyczne.");
+        return;
+      }
+    } else if (!password) {
+      setError("Podaj hasło.");
       return;
     }
 
     setIsSubmitting(true);
     try {
       if (isRegister) {
-        if (nickname.trim().length < 3) {
-          setError("Pseudonim w grze musi mieć minimum 3 znaki.");
-          return;
-        }
-        if (password !== confirmPassword) {
-          setError("Podane hasła nie są identyczne.");
-          return;
-        }
         const regError = await onRegister(
           nickname.trim(),
           email.trim(),
@@ -65,8 +124,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
-      <div className="bg-[#161c17] border border-[#28332a] rounded-2xl w-full max-w-md p-6">
+    <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50 overflow-y-auto">
+      <div className="bg-[#161c17] border border-[#28332a] rounded-2xl w-full max-w-md p-6 my-8">
         <div className="flex justify-between items-center mb-5">
           <div className="flex gap-2 bg-[#0d110e] p-1 rounded-full border border-[#242e26]">
             <button
@@ -95,6 +154,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </button>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-zinc-400 hover:text-white text-lg cursor-pointer"
           >
@@ -139,6 +199,69 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               onChange={(e) => setPassword(e.target.value)}
               className="w-full bg-[#0d110e] border border-[#28332a] rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-[#68861c]"
             />
+
+            {isRegister && (
+              <div className="mt-2.5 bg-[#0d110e] border border-[#242e26] rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span
+                    className={`font-medium ${
+                      password.length === 0
+                        ? "text-zinc-400"
+                        : isPasswordStrong
+                          ? "text-[#9ac42c]"
+                          : passedCount <= 2
+                            ? "text-red-400"
+                            : "text-amber-400"
+                    }`}
+                  >
+                    {strengthLabel}
+                  </span>
+                  <span className="text-zinc-500">
+                    {passedCount}/{ruleResults.length}
+                  </span>
+                </div>
+
+                <div className="h-1.5 w-full bg-[#1a221c] rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-200 ${strengthBarColor}`}
+                    style={{
+                      width: `${(passedCount / ruleResults.length) * 100}%`,
+                    }}
+                  />
+                </div>
+
+                <ul className="space-y-1">
+                  {ruleResults.map((rule) => (
+                    <li
+                      key={rule.id}
+                      className={`flex items-center gap-2 text-[11px] transition-colors ${
+                        rule.passed
+                          ? "text-[#9ac42c]"
+                          : password.length > 0
+                            ? "text-amber-400"
+                            : "text-zinc-400"
+                      }`}
+                    >
+                      <span className="w-3 text-center font-bold shrink-0">
+                        {rule.passed ? "✓" : "○"}
+                      </span>
+                      <span>{rule.label}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                {password.length > 0 && !isPasswordStrong && (
+                  <p className="text-[11px] text-zinc-400 pt-1 border-t border-[#1d261f]">
+                    Pozostało do spełnienia: {remainingCount}{" "}
+                    {remainingCount === 1
+                      ? "warunek"
+                      : remainingCount >= 5
+                        ? "warunków"
+                        : "warunki"}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {isRegister && (
@@ -163,8 +286,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           <button
             type="submit"
-            disabled={isSubmitting}
-            className="w-full bg-[#68861c] hover:bg-[#769820] disabled:opacity-50 text-white font-medium text-sm py-2.5 rounded-full transition cursor-pointer"
+            disabled={isSubmitting || (isRegister && !isPasswordStrong)}
+            className="w-full bg-[#68861c] hover:bg-[#769820] disabled:opacity-50 disabled:hover:bg-[#68861c] disabled:cursor-not-allowed text-white font-medium text-sm py-2.5 rounded-full transition cursor-pointer"
           >
             {isSubmitting
               ? "Przetwarzanie..."

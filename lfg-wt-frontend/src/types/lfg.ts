@@ -78,11 +78,18 @@ export interface FilterCriteria {
   micOnly: boolean;
 }
 
+export interface PlayerRatingCriteria {
+  communication: number;
+  teamwork: number;
+  skill: number;
+}
+
 export interface PendingSessionReview {
   id: string;
   announcementId: string;
   announcementTitle: string;
   reviewerId: string;
   targetUserIds: string[];
+  targets?: UserProfile[];
   createdAt: string;
 }

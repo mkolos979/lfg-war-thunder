@@ -36,6 +36,13 @@ public class AuthController : ControllerBase {
             return BadRequest(new { message = "Ten adres e-mail jest już zarejestrowany." });
         }
 
+        var missingCriteria = GetMissingPasswordCriteria(request.Password);
+        if (missingCriteria.Count > 0) {
+            return BadRequest(new {
+                message = $"Hasło jest zbyt słabe. Brakuje: {string.Join(", ", missingCriteria)}."
+            });
+        }
+
         // Utworzenie konta oraz powiązanego profilu gracza z domyślną Karmą 5.0
         var user = new User {
             Email = normalizedEmail,
@@ -61,6 +68,8 @@ public class AuthController : ControllerBase {
             DiscordTag = user.Profile.DiscordTag,
             KarmaScore = user.Profile.KarmaScore
         });
+
+        
     }
 
     // POST: api/auth/login — weryfikacja danych i wydanie tokenu JWT
@@ -113,5 +122,27 @@ public class AuthController : ControllerBase {
         );
 
         return new JwtSecurityTokenHandler().WriteToken(tokenDescriptor);
+    }
+    private static List<string> GetMissingPasswordCriteria(string password) {
+        const string specialChars = "!@#$%^&*()_-+=[]{};':\"\\|,.<>/?~`";
+        var missing = new List<string>();
+
+        if (password.Length < 8) {
+            missing.Add("co najmniej 8 znaków");
+        }
+        if (!password.Any(c => c >= 'A' && c <= 'Z')) {
+            missing.Add("wielkiej litery");
+        }
+        if (!password.Any(c => c >= 'a' && c <= 'z')) {
+            missing.Add("małej litery");
+        }
+        if (!password.Any(c => c >= '0' && c <= '9')) {
+            missing.Add("cyfry");
+        }
+        if (!password.Any(c => specialChars.Contains(c))) {
+            missing.Add("znaku specjalnego");
+        }
+
+        return missing;
     }
 }

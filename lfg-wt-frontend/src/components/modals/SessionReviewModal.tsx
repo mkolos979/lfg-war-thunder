@@ -1,10 +1,17 @@
 import React, { useState } from "react";
-import { PendingSessionReview, UserProfile } from "../../types/lfg";
+import {
+  PendingSessionReview,
+  PlayerRatingCriteria,
+  UserProfile,
+} from "../../types/lfg";
 
 interface SessionReviewModalProps {
   review: PendingSessionReview;
   targets: UserProfile[];
-  onSubmit: (reviewId: string, ratings: Record<string, number>) => void;
+  onSubmit: (
+    reviewId: string,
+    ratings: Record<string, PlayerRatingCriteria>,
+  ) => void;
   onDismiss: () => void;
 }
 
@@ -71,9 +78,18 @@ export const SessionReviewModal: React.FC<SessionReviewModalProps> = ({
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
-    const calculatedRatings: Record<string, number> = {};
+    const calculatedRatings: Record<string, PlayerRatingCriteria> = {};
     targets.forEach((t) => {
-      calculatedRatings[t.id] = getAverageForPlayer(t.id);
+      const a = answers[t.id] ?? {
+        communication: 5,
+        behavior: 5,
+        requirements: 5,
+      };
+      calculatedRatings[t.id] = {
+        communication: a.communication,
+        teamwork: a.behavior,
+        skill: a.requirements,
+      };
     });
     onSubmit(review.id, calculatedRatings);
   };

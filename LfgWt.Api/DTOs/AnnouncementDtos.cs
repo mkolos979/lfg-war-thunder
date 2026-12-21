@@ -34,6 +34,7 @@ public class SquadMemberDto {
     public string Nickname { get; set; } = string.Empty;
     public string? DiscordTag { get; set; }
     public double KarmaScore { get; set; }
+    public int VotesCount { get; set; }
     public DateTime JoinedAt { get; set; }
 }
 
@@ -76,4 +77,11 @@ public class PlayerRatingItem {
 public class SubmitReviewsRequest {
     [Required]
     public List<PlayerRatingItem> Reviews { get; set; } = new();
+}
+
+public class PendingReviewResponse {
+    public Guid AnnouncementId { get; set; }
+    public string AnnouncementTitle { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public List<SquadMemberDto> Targets { get; set; } = new();
 }

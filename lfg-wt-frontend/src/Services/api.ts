@@ -1,4 +1,11 @@
-import { Announcement, GameMode, Nation, UserProfile } from "../types/lfg";
+import {
+  Announcement,
+  GameMode,
+  Nation,
+  PendingSessionReview,
+  PlayerRatingCriteria,
+  UserProfile,
+} from "../types/lfg";
 
 const API_BASE_URL = "http://localhost:5245/api";
 const TOKEN_KEY = "lfg_wt_jwt_token";
@@ -77,6 +84,14 @@ interface BackendSquadMember {
   discordTag?: string | null;
   karmaScore: number;
   joinedAt: string;
+  votesCount: number;
+}
+
+interface BackendPendingReview {
+  announcementId: string;
+  announcementTitle: string;
+  createdAt: string;
+  targets: BackendSquadMember[];
 }
 
 interface BackendAnnouncement {
@@ -161,10 +176,35 @@ export function mapAnnouncement(dto: BackendAnnouncement): {
     languages: ["Polski"],
     hasMicrophone: true,
     karma: m.karmaScore,
-    votesCount: 1,
+    votesCount: m.votesCount,
   }));
 
   return { announcement, extractedUsers };
+}
+
+export function mapPendingReview(
+  dto: BackendPendingReview,
+): PendingSessionReview {
+  const targets: UserProfile[] = dto.targets.map((m) => ({
+    id: m.userId,
+    email: "",
+    nickname: m.nickname,
+    discordTag: m.discordTag || "",
+    languages: ["Polski"],
+    hasMicrophone: true,
+    karma: m.karmaScore,
+    votesCount: m.votesCount,
+  }));
+
+  return {
+    id: dto.announcementId,
+    announcementId: dto.announcementId,
+    announcementTitle: dto.announcementTitle,
+    reviewerId: "",
+    targetUserIds: targets.map((t) => t.id),
+    targets,
+    createdAt: dto.createdAt,
+  };
 }
 
 export const api = {
@@ -272,19 +312,23 @@ export const api = {
     return mapAnnouncement(res);
   },
 
+  getPendingReviews: async (): Promise<PendingSessionReview[]> => {
+    const list = await request<BackendPendingReview[]>(
+      "/announcements/pending-reviews",
+    );
+    return list.map(mapPendingReview);
+  },
+
   submitReviews: async (
     announcementId: string,
-    ratings: Record<string, number>,
+    ratings: Record<string, PlayerRatingCriteria>,
   ) => {
-    const reviews = Object.entries(ratings).map(([targetUserId, score]) => {
-      const roundedScore = Math.max(1, Math.min(5, Math.round(score)));
-      return {
-        targetUserId,
-        communication: roundedScore,
-        teamwork: roundedScore,
-        skill: roundedScore,
-      };
-    });
+    const reviews = Object.entries(ratings).map(([targetUserId, score]) => ({
+      targetUserId,
+      communication: Math.max(1, Math.min(5, Math.round(score.communication))),
+      teamwork: Math.max(1, Math.min(5, Math.round(score.teamwork))),
+      skill: Math.max(1, Math.min(5, Math.round(score.skill))),
+    }));
 
     await request(`/announcements/${announcementId}/reviews`, {
       method: "POST",

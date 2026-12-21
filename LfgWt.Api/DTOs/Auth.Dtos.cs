@@ -7,7 +7,9 @@ public class RegisterRequest {
     [Required, EmailAddress, MaxLength(150)]
     public string Email { get; set; } = string.Empty;
 
-    [Required, MinLength(6), MaxLength(100)]
+    [Required(ErrorMessage = "Hasło jest wymagane.")]
+    [MinLength(8, ErrorMessage = "Hasło musi składać się z co najmniej 8 znaków.")]
+    [MaxLength(100, ErrorMessage = "Hasło może mieć maksymalnie 100 znaków.")]
     public string Password { get; set; } = string.Empty;
 
     [Required, MinLength(3), MaxLength(50)]

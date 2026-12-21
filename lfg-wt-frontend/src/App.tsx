@@ -4,6 +4,7 @@ import {
   GameMode,
   Nation,
   PendingSessionReview,
+  PlayerRatingCriteria,
   UserProfile,
 } from "./types/lfg";
 import { api, getAuthToken, setAuthToken } from "./Services/api";
@@ -18,8 +19,6 @@ import { PlayerProfileModal } from "./components/modals/PlayerProfileModal";
 import { SessionReviewModal } from "./components/modals/SessionReviewModal";
 import { ActiveAnnouncementLimitModal } from "./components/modals/ActiveAnnouncementLimitModal";
 
-const PENDING_REVIEWS_KEY = "lfg_wt_pending_reviews_api";
-
 export function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [knownUsers, setKnownUsers] = useState<Record<string, UserProfile>>({});
@@ -27,11 +26,9 @@ export function App() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const [pendingReviews, setPendingReviews] = useState<PendingSessionReview[]>(
-    () => {
-      const saved = localStorage.getItem(PENDING_REVIEWS_KEY);
-      return saved ? JSON.parse(saved) : [];
-    },
+    [],
   );
+  const [dismissedReviewIds, setDismissedReviewIds] = useState<string[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("board");
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -50,29 +47,58 @@ export function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  useEffect(() => {
-    localStorage.setItem(PENDING_REVIEWS_KEY, JSON.stringify(pendingReviews));
-  }, [pendingReviews]);
+  const mergeKnownUsers = useCallback((users: UserProfile[]) => {
+    setKnownUsers((prev) => {
+      const next = { ...prev };
+      users.forEach((u) => {
+        const existing = next[u.id];
+        next[u.id] = {
+          ...u,
+          email: existing?.email || u.email,
+          languages: existing?.languages?.length
+            ? existing.languages
+            : u.languages,
+          hasMicrophone: existing?.hasMicrophone ?? u.hasMicrophone,
+        };
+      });
+      return next;
+    });
+  }, []);
 
-  // Завантаження списку оголошень із бекенду
   const loadAnnouncements = useCallback(async () => {
     try {
       const items = await api.getAnnouncements();
       setAnnouncements(items.map((x) => x.announcement));
-
-      setKnownUsers((prev) => {
-        const next = { ...prev };
-        items.forEach(({ extractedUsers }) => {
-          extractedUsers.forEach((u) => {
-            next[u.id] = { ...(next[u.id] || {}), ...u };
-          });
-        });
-        return next;
-      });
+      mergeKnownUsers(items.flatMap((x) => x.extractedUsers));
     } catch (err) {
       console.error("Błąd pobierania ogłoszeń:", err);
     }
+  }, [mergeKnownUsers]);
+
+  const refreshMyProfile = useCallback(async () => {
+    if (!getAuthToken()) return;
+    try {
+      const profile = await api.getMyProfile();
+      setCurrentUser(profile);
+      setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
+    } catch (err) {
+      console.error("Błąd odświeżania profilu:", err);
+    }
   }, []);
+
+  const loadPendingReviews = useCallback(async () => {
+    if (!getAuthToken()) {
+      setPendingReviews([]);
+      return;
+    }
+    try {
+      const items = await api.getPendingReviews();
+      setPendingReviews(items);
+      mergeKnownUsers(items.flatMap((r) => r.targets ?? []));
+    } catch (err) {
+      console.error("Błąd pobierania oczekujących ankiet:", err);
+    }
+  }, [mergeKnownUsers]);
 
   useEffect(() => {
     const init = async () => {
@@ -84,39 +110,45 @@ export function App() {
           const profile = await api.getMyProfile();
           setCurrentUser(profile);
           setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
+          await loadPendingReviews();
         } catch {
           setAuthToken(null);
           setCurrentUser(null);
+          setPendingReviews([]);
         }
       }
       setIsLoading(false);
     };
 
     init();
-  }, [loadAnnouncements]);
+  }, [loadAnnouncements, loadPendingReviews]);
 
-  // Automatyczne odświeżanie ogłoszeń co 5 sekund (aktualizacja składu i linku Discord na żywo)
   useEffect(() => {
     const interval = setInterval(() => {
       loadAnnouncements();
+      if (getAuthToken()) {
+        refreshMyProfile();
+        loadPendingReviews();
+      }
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [loadAnnouncements]);
+  }, [loadAnnouncements, refreshMyProfile, loadPendingReviews]);
 
   const userExistingAnnouncement = currentUser
     ? announcements.find((a) => a.authorId === currentUser.id) || null
     : null;
 
-  const userPendingReviews = currentUser
-    ? pendingReviews.filter((r) => r.reviewerId === currentUser.id)
-    : [];
+  const userPendingReviews = currentUser ? pendingReviews : [];
+  const nextReviewToAutoOpen = userPendingReviews.find(
+    (r) => !dismissedReviewIds.includes(r.id),
+  );
 
   useEffect(() => {
-    if (currentUser && userPendingReviews.length > 0 && !activeReviewModal) {
-      setActiveReviewModal(userPendingReviews[0]);
+    if (currentUser && nextReviewToAutoOpen && !activeReviewModal) {
+      setActiveReviewModal(nextReviewToAutoOpen);
     }
-  }, [currentUser, pendingReviews.length, activeReviewModal]);
+  }, [currentUser, nextReviewToAutoOpen, activeReviewModal]);
 
   const selectedAnnouncement =
     announcements.find((a) => a.id === selectedAnnouncementId) || null;
@@ -133,7 +165,8 @@ export function App() {
       const profile = await api.getMyProfile();
       setCurrentUser(profile);
       setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
-      await loadAnnouncements();
+      setDismissedReviewIds([]);
+      await Promise.all([loadAnnouncements(), loadPendingReviews()]);
       showToast(`Zalogowano jako ${profile.nickname}`);
       return null;
     } catch (err) {
@@ -151,7 +184,8 @@ export function App() {
       const profile = await api.getMyProfile();
       setCurrentUser(profile);
       setKnownUsers((prev) => ({ ...prev, [profile.id]: profile }));
-      await loadAnnouncements();
+      setDismissedReviewIds([]);
+      await Promise.all([loadAnnouncements(), loadPendingReviews()]);
       showToast(`Utworzono konto i zalogowano jako ${profile.nickname}`);
       return null;
     } catch (err) {
@@ -186,13 +220,7 @@ export function App() {
       const { announcement, extractedUsers } =
         await api.createAnnouncement(data);
       setAnnouncements((prev) => [announcement, ...prev]);
-      setKnownUsers((prev) => {
-        const next = { ...prev };
-        extractedUsers.forEach((u) => {
-          next[u.id] = { ...(next[u.id] || {}), ...u };
-        });
-        return next;
-      });
+      mergeKnownUsers(extractedUsers);
       showToast("Opublikowano nowe ogłoszenie LFG!");
     } catch (err) {
       showToast(
@@ -214,13 +242,7 @@ export function App() {
       setAnnouncements((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
-      setKnownUsers((prev) => {
-        const next = { ...prev };
-        extractedUsers.forEach((u) => {
-          next[u.id] = { ...(next[u.id] || {}), ...u };
-        });
-        return next;
-      });
+      mergeKnownUsers(extractedUsers);
       showToast(`Dołączono do składu: ${updated.title}`);
     } catch (err) {
       showToast(
@@ -268,37 +290,20 @@ export function App() {
 
     try {
       await api.finishDiscordSession(announcementId);
-
-      const allUsersList = Object.values(knownUsers);
-      const participantUsers = targetAnn.participants
-        .map((nick) => allUsersList.find((u) => u.nickname === nick))
-        .filter((u): u is UserProfile => Boolean(u));
-
       setAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
       setSelectedAnnouncementId(null);
 
-      const otherTargets = participantUsers.filter(
-        (u) => u.id !== currentUser.id,
-      );
-
-      if (otherTargets.length === 0) {
+      if (targetAnn.participants.length <= 1) {
         showToast(
           "Sesja została zakończona (brak innych graczy w składzie do oceny).",
         );
         return;
       }
 
-      const myReview: PendingSessionReview = {
-        id: `rev_${Date.now()}_${currentUser.id}`,
-        announcementId: targetAnn.id,
-        announcementTitle: targetAnn.title,
-        reviewerId: currentUser.id,
-        targetUserIds: otherTargets.map((u) => u.id),
-        createdAt: new Date().toISOString(),
-      };
-
-      setPendingReviews((prev) => [...prev, myReview]);
-      setActiveReviewModal(myReview);
+      setDismissedReviewIds((prev) =>
+        prev.filter((id) => id !== announcementId),
+      );
+      await loadPendingReviews();
       showToast("Sesja zakończona! Wypełnij krótką ankietę oceny graczy.");
     } catch (err) {
       showToast(
@@ -309,16 +314,21 @@ export function App() {
 
   const handleSubmitSessionReview = async (
     reviewId: string,
-    ratings: Record<string, number>,
+    ratings: Record<string, PlayerRatingCriteria>,
   ) => {
     const review = pendingReviews.find((r) => r.id === reviewId);
     if (!review) return;
 
     try {
       await api.submitReviews(review.announcementId, ratings);
-      await loadAnnouncements();
       setPendingReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      setDismissedReviewIds((prev) => prev.filter((id) => id !== reviewId));
       setActiveReviewModal(null);
+      await Promise.all([
+        loadAnnouncements(),
+        refreshMyProfile(),
+        loadPendingReviews(),
+      ]);
       showToast("Dziękujemy! Oceny Karmy zostały zapisane w bazie.");
     } catch (err) {
       showToast(
@@ -374,6 +384,8 @@ export function App() {
         onLogout={() => {
           setAuthToken(null);
           setCurrentUser(null);
+          setPendingReviews([]);
+          setDismissedReviewIds([]);
           setActiveReviewModal(null);
           setActiveTab("board");
           showToast("Wylogowano z systemu.");
@@ -436,7 +448,11 @@ export function App() {
             LFG WT — System doboru graczy War Thunder (Praca inżynierska)
           </span>
           <button
-            onClick={() => loadAnnouncements()}
+            onClick={() => {
+              loadAnnouncements();
+              refreshMyProfile();
+              loadPendingReviews();
+            }}
             className="text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
           >
             Odśwież tablicę
@@ -509,11 +525,21 @@ export function App() {
       {activeReviewModal && (
         <SessionReviewModal
           review={activeReviewModal}
-          targets={Object.values(knownUsers).filter((u) =>
-            activeReviewModal.targetUserIds.includes(u.id),
-          )}
+          targets={
+            activeReviewModal.targets ??
+            Object.values(knownUsers).filter((u) =>
+              activeReviewModal.targetUserIds.includes(u.id),
+            )
+          }
           onSubmit={handleSubmitSessionReview}
-          onDismiss={() => setActiveReviewModal(null)}
+          onDismiss={() => {
+            setDismissedReviewIds((prev) =>
+              prev.includes(activeReviewModal.id)
+                ? prev
+                : [...prev, activeReviewModal.id],
+            );
+            setActiveReviewModal(null);
+          }}
         />
       )}
     </div>

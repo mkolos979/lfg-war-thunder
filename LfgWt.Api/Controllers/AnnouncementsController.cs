@@ -56,6 +56,59 @@ public class AnnouncementsController : ControllerBase {
         return Ok(announcements.Select(MapToResponse).ToList());
     }
 
+    [Authorize]
+[HttpGet("pending-reviews")]
+public async Task<ActionResult<List<PendingReviewResponse>>> GetPendingReviews() {
+    var userId = GetCurrentUserId();
+
+    var finishedSessions = await _db.Announcements
+        .Include(a => a.Members)
+            .ThenInclude(m => m.User)
+                .ThenInclude(u => u.Profile)
+        .Where(a =>
+            !a.IsActive &&
+            a.DiscordInviteUrl != null &&
+            a.DiscordInviteUrl != "" &&
+            a.Members.Any(m => m.UserId == userId))
+        .OrderByDescending(a => a.CreatedAt)
+        .ToListAsync();
+
+    var myReviews = await _db.SessionReviews
+        .Where(r => r.ReviewerId == userId && r.IsCompleted)
+        .ToListAsync();
+
+    var result = new List<PendingReviewResponse>();
+
+    foreach (var session in finishedSessions) {
+        var targets = session.Members
+            .Where(m => m.UserId != userId)
+            .Where(m => !myReviews.Any(r =>
+                r.AnnouncementTitle == session.Title &&
+                r.TargetUserId == m.UserId &&
+                r.CreatedAt >= session.CreatedAt))
+            .Select(m => new SquadMemberDto {
+                UserId = m.UserId,
+                Nickname = m.User.Profile?.Nickname ?? "Gracz",
+                DiscordTag = m.User.Profile?.DiscordTag,
+                KarmaScore = m.User.Profile?.KarmaScore ?? 5.0,
+                VotesCount = m.User.Profile?.VotesCount ?? 1,
+                JoinedAt = m.JoinedAt
+            })
+            .ToList();
+
+        if (targets.Count > 0) {
+            result.Add(new PendingReviewResponse {
+                AnnouncementId = session.Id,
+                AnnouncementTitle = session.Title,
+                CreatedAt = session.CreatedAt,
+                Targets = targets
+            });
+        }
+    }
+
+    return Ok(result);
+}
+
     // POST: api/announcements — utworzenie nowego ogłoszenia (limit: 1 aktywne na gracza)
     [Authorize]
     [HttpPost]
@@ -245,7 +298,9 @@ public class AnnouncementsController : ControllerBase {
                 r.AnnouncementTitle == announcement.Title &&
                 r.ReviewerId == reviewerId &&
                 r.TargetUserId == item.TargetUserId &&
-                r.IsCompleted);
+                r.IsCompleted &&
+                r.CreatedAt >= announcement.CreatedAt);
+                
 
             if (alreadyReviewed) {
                 continue;
@@ -307,6 +362,7 @@ public class AnnouncementsController : ControllerBase {
                     Nickname = m.User.Profile?.Nickname ?? "Gracz",
                     DiscordTag = m.User.Profile?.DiscordTag,
                     KarmaScore = m.User.Profile?.KarmaScore ?? 5.0,
+                    VotesCount = m.User.Profile?.VotesCount ?? 1,
                     JoinedAt = m.JoinedAt
                 })
                 .ToList()
